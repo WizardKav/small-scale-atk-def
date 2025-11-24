@@ -1,0 +1,153 @@
+public class NetworkSim {
+    // Basic small-scale simulation of network attacks and defenses in Java
+    // Simple model: benign + attacker clients, per-IP token bucket, anomaly detection,
+    // escalation (reduced regen), challenge marking, basic blacklist rule
+
+    import java.util.*;
+
+    static class Client {
+        String ip;
+        boolean attacker;
+        double tokens;
+        double capacity;
+        double regen;
+        boolean challenged = false;
+        boolean blacklisted = false;
+
+        Client(String ip, boolean attacker, double capacity, double regen) {
+            this.ip = ip;
+            this.attacker = attacker;
+            this.capacity = capacity;
+            this.tokens = capacity;
+            this.regen = regen;
+        }
+    }
+
+    public static void main(String[] args) {
+        int T = 300;
+        int numBenign = 200;
+        int numAttack = 10;
+        double benignRate = 0.05;
+        double attackRate = 5.0;
+        int attackStart = 80;
+        int attackEnd = 220;
+
+        double baseRegen = 1.0;
+        double bucketSize = 5.0;
+        int anomalyThreshold = 50;
+        double escalation = 0.2;
+
+        Random r = new Random(1);
+        List<Client> clients = new ArrayList<>();
+
+        for (int i = 1; i <= numBenign; i++) {
+            clients.add(new Client("10.0.0." + i, false, bucketSize, baseRegen));
+        }
+        for (int i = 1; i <= numAttack; i++) {
+            clients.add(new Client("192.168.1." + i, true, bucketSize, baseRegen));
+        }
+
+        for (int t = 0; t < T; t++) {
+            // regen tokens
+            for (Client c : clients) {
+                if (c.blacklisted) {
+                    c.tokens = 0;
+                } else {
+                    c.tokens = Math.min(c.capacity, c.tokens + c.regen);
+                }
+            }
+
+            int totalIn = 0;
+            Map<Client,Integer> generated = new HashMap<>();
+
+            // generate packets
+            for (Client c : clients) {
+                int n = 0;
+                if (!c.attacker) {
+                    n = poisson(r, benignRate);
+                } else {
+                    if (t >= attackStart && t < attackEnd) {
+                        n = poisson(r, attackRate);
+                        if (c.challenged) {
+                            n = (int)(n * 0.25);
+                        }
+                    } else {
+                        n = poisson(r, 0.1);
+                    }
+                }
+                if (n > 0) {
+                    generated.put(c, n);
+                    totalIn += n;
+                }
+            }
+
+            boolean detected = totalIn >= anomalyThreshold;
+            if (detected) {
+                // escalate
+                for (Client c : clients) {
+                    if (!c.blacklisted) {
+                        c.regen = Math.max(0.1, c.regen * (1.0 - escalation));
+                    }
+                }
+
+                // challenge top senders
+                clients.stream()
+                    .sorted((a,b) -> generated.getOrDefault(b,0) - generated.getOrDefault(a,0))
+                    .limit(5)
+                    .forEach(c -> { if (c.attacker) c.challenged = true; });
+            } else {
+                // relax
+                for (Client c : clients) {
+                    if (!c.blacklisted && c.regen < baseRegen) {
+                        c.regen += 0.01;
+                    }
+                }
+            }
+
+            int accepted = 0;
+            int dropped = 0;
+
+            // process packets
+            for (Map.Entry<Client,Integer> e : generated.entrySet()) {
+                Client c = e.getKey();
+                int count = e.getValue();
+
+                if (c.blacklisted) {
+                    dropped += count;
+                    continue;
+                }
+
+                if (c.attacker && count > c.capacity * 4) {
+                    c.blacklisted = true;
+                    dropped += count;
+                    continue;
+                }
+
+                int canAccept = (int)Math.floor(c.tokens);
+                int a = Math.min(count, canAccept);
+                int d = count - a;
+
+                c.tokens -= a;
+                accepted += a;
+                dropped += d;
+            }
+
+            // print basic step summary
+            System.out.println("t="+t+" in="+totalIn+" acc="+accepted+" drop="+dropped);
+        }
+
+        System.out.println("Simulation complete.");
+    }
+
+    // Simple Poisson generator
+    static int poisson(Random r, double lambda) {
+        double L = Math.exp(-lambda);
+        int k = 0;
+        double p = 1.0;
+        do {
+            k++;
+            p *= r.nextDouble();
+        } while (p > L);
+        return k - 1;
+    }
+}
